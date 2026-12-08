@@ -1,0 +1,159 @@
+name: Build IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      # OPTIONAL SIGNING
+      # Add these under Settings > Secrets and variables > Actions:
+      #   BUILD_CERTIFICATE_BASE64     base64 -i certificate.p12 | pbcopy
+      #   P12_PASSWORD                 password of that .p12
+      #   PROVISIONING_PROFILE_BASE64  base64 -i profile.mobileprovision | pbcopy
+      #   TEAM_ID                      10-character Apple Developer team ID
+      # The profile must cover the bundle ID com.vision.spatialios.
+      # Without them, only the unsigned .ipa is built.
+      HAS_SIGNING: ${{ secrets.BUILD_CERTIFICATE_BASE64 != '' && secrets.PROVISIONING_PROFILE_BASE64 != '' }}
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -version
+
+      - name: Archive (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project VisionSpatialiOS.xcodeproj \
+            -scheme VisionSpatialiOS \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/VisionSpatialiOS.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" | tee build.log
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/unsigned/Payload
+          cp -R build/VisionSpatialiOS.xcarchive/Products/Applications/VisionSpatialiOS.app build/unsigned/Payload/
+          cd build/unsigned
+          zip -qry ../VisionSpatialiOS-unsigned.ipa Payload
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: VisionSpatialiOS-unsigned
+          path: build/VisionSpatialiOS-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Build signed IPA
+        if: env.HAS_SIGNING == 'true'
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          PROVISIONING_PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+          TEAM_ID: ${{ secrets.TEAM_ID }}
+        run: |
+          set -euo pipefail
+          CERT="$RUNNER_TEMP/certificate.p12"
+          PROFILE="$RUNNER_TEMP/profile.mobileprovision"
+          PROFILE_PLIST="$RUNNER_TEMP/profile.plist"
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+
+          echo "$BUILD_CERTIFICATE_BASE64" | base64 --decode > "$CERT"
+          echo "$PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILE"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERT" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+
+          security cms -D -i "$PROFILE" > "$PROFILE_PLIST"
+          plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$PROFILE_PLIST" 2>/dev/null; }
+          UUID="$(plist UUID)"
+          NAME="$(plist Name)"
+          for DIR in "$HOME/Library/MobileDevice/Provisioning Profiles" \
+                     "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$DIR"
+            cp "$PROFILE" "$DIR/$UUID.mobileprovision"
+          done
+
+          # Match the export method and identity to the type of profile.
+          IDENTITY="Apple Distribution"
+          if [ "$(plist Entitlements:get-task-allow || true)" = "true" ]; then
+            METHOD="debugging"
+            IDENTITY="Apple Development"
+          elif [ "$(plist ProvisionsAllDevices || true)" = "true" ]; then
+            METHOD="enterprise"
+          elif plist ProvisionedDevices > /dev/null; then
+            METHOD="release-testing"
+          else
+            METHOD="app-store-connect"
+          fi
+
+          xcodebuild archive \
+            -project VisionSpatialiOS.xcodeproj \
+            -scheme VisionSpatialiOS \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/Signed.xcarchive \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="$IDENTITY" \
+            PROVISIONING_PROFILE_SPECIFIER="$NAME"
+
+          cat > build/ExportOptions.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>$METHOD</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.vision.spatialios</key><string>$NAME</string>
+            </dict>
+          </dict>
+          </plist>
+          PLIST
+
+          xcodebuild -exportArchive \
+            -archivePath build/Signed.xcarchive \
+            -exportOptionsPlist build/ExportOptions.plist \
+            -exportPath build/signed
+
+      - name: Upload signed IPA
+        if: env.HAS_SIGNING == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: VisionSpatialiOS-signed
+          path: build/signed/*.ipa
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Remove signing material
+        if: always() && env.HAS_SIGNING == 'true'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/profile.mobileprovision" "$RUNNER_TEMP/profile.plist"

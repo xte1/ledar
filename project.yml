@@ -1,0 +1,38 @@
+name: VisionSpatialiOS
+options:
+  bundleIdPrefix: com.vision
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+targets:
+  VisionSpatialiOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.vision.spatialios
+        PRODUCT_NAME: VisionSpatialiOS
+        MARKETING_VERSION: "5.0"
+        CURRENT_PROJECT_VERSION: "9"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Vision Spatial
+        INFOPLIST_KEY_NSCameraUsageDescription: The camera and LiDAR depth sensor are used for passthrough, hand distance estimation, and hand gesture recognition.
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Your photos are shown in the Photos window.
+        INFOPLIST_KEY_NSMotionUsageDescription: Motion data anchors spatial windows in 3D space around you.
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Compass heading helps anchor windows to real-world directions.
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+
+schemes:
+  VisionSpatialiOS:
+    build:
+      targets:
+        VisionSpatialiOS: all
+    archive:
+      config: Release
